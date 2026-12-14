@@ -1,9 +1,10 @@
 import sqlite3
 from soroush_bot import Application, CommandHandler, MessageHandler, filters
 
-# ⚠️ توکن خودت رو اینجا بذار
-TOKEN = "71625958:x38S-3nkNYZNexKwZvJes0ob5AoSo1qQKfo"
-ADMIN_ID = 21027552  # آیدی عددی خودت
+# ⚠️ توکن 
+import os
+TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = 21027552  # آیدی عددی خود مدیر
 
 # --- بخش دیتابیس ---
 def init_db():
