@@ -71,29 +71,22 @@ def decrease_stock(code, qty):
     conn.commit()
     conn.close()
 
-def save_order(customer_id, username, name, phone, address, product_name, product_code, quantity, total_price):
+def save_order(customer_id, username, name, phone, address, product_name, product_code, quantity, total_price, receipt):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
     c.execute("""INSERT INTO orders 
-                 (customer_id, username, name, phone, address, product, product_code, quantity, total_price, status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
-              (customer_id, username, name, phone, address, product_name, product_code, quantity, total_price))
+                 (customer_id, username, name, phone, address, product, product_code, quantity, total_price, receipt, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+              (customer_id, username, name, phone, address, product_name, product_code, quantity, total_price, receipt))
     order_id = c.lastrowid
     conn.commit()
     conn.close()
     return order_id
 
-def update_receipt(order_id, file_id):
-    conn = sqlite3.connect('orders.db')
-    c = conn.cursor()
-    c.execute("UPDATE orders SET receipt = ? WHERE id = ?", (file_id, order_id))
-    conn.commit()
-    conn.close()
-
 def get_orders():
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price FROM orders ORDER BY id DESC LIMIT 20")
+    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price, receipt FROM orders ORDER BY id DESC LIMIT 20")
     rows = c.fetchall()
     conn.close()
     return rows
@@ -221,85 +214,17 @@ async def addproduct(update, context):
     else:
         await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- هندلر اصلی پیام‌ها (متن + عکس) ---
+# --- هندلر اصلی پیام‌ها ---
 async def handle_message(update, context):
     user_id = get_user_id(update)
-    
-    # بررسی اینکه آیا پیام عکس دارد یا نه
-    has_photo = False
-    file_id = None
-    
-    if hasattr(update.message, 'photo') and update.message.photo:
-        has_photo = True
-        try:
-            file_id = update.message.photo[-1].file_id
-        except:
-            try:
-                file_id = update.message.photo.file_id
-            except:
-                file_id = None
-    elif hasattr(update.message, 'document') and update.message.document:
-        has_photo = True
-        file_id = getattr(update.message.document, 'file_id', None)
-    
     user_data = get_user_state(user_id)
-    
-    # اگر عکس بود و توی مرحله انتظار رسید بودیم
-    if has_photo and user_data and user_data.get('step') == 'waiting_for_receipt':
-        if not file_id:
-            await update.message.reply_text("عکس دریافت شد اما قابل پردازش نیست. لطفاً دوباره بفرستید.")
-            return
-        
-        username = get_username(update)
-        order_id = save_order(
-            user_id, username, user_data['name'], user_data['phone'],
-            user_data['address'], user_data['product_name'], user_data['product_code'],
-            user_data['quantity'], user_data['total_price']
-        )
-        update_receipt(order_id, file_id)
-        decrease_stock(user_data['product_code'], user_data['quantity'])
-        
-        await update.message.reply_text(
-            f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
-            f"🆔 شماره سفارش: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}\n\n"
-            f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
-        )
-        
-        admin_msg = (
-            f"🔔 سفارش جدید ثبت شد!\n\n"
-            f"🆔 شماره: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}\n"
-            f"🆔 شناسه کاربر: {user_id}\n"
-            f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}"
-        )
-        try:
-            await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
-            await context.bot.send_photo(chat_id=ADMIN_ID, photo=file_id, caption="📸 رسید واریز")
-        except Exception as e:
-            print("خطا در ارسال به مدیر:", e)
-        
-        delete_user_state(user_id)
-        return
-    
-    # اگر عکس بود ولی مرحله‌ش درست نبود
-    if has_photo:
-        await update.message.reply_text("عکس دریافت شد، اما در این مرحله نیازی به عکس نیست.")
-        return
-    
-    # از اینجا به بعد فقط پیام متنی است
+
+    # پیام متنی
     text = getattr(update.message, 'text', None)
     if not text:
+        # اگر پیام متنی نبود (مثلاً عکس بود)، نادیده بگیر
         return
-    
+
     if not user_data:
         await update.message.reply_text("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
         return
@@ -353,7 +278,51 @@ async def handle_message(update, context):
     elif step == 'waiting_for_address':
         user_data.update({'address': text, 'step': 'waiting_for_receipt'})
         save_user_state(user_id, user_data)
-        await update.message.reply_text("✅ اطلاعات ثبت شد.\n\nحالا لطفاً عکس رسید واریز خود را ارسال کنید. 📸")
+        await update.message.reply_text(
+            "✅ اطلاعات ثبت شد.\n\n"
+            "حالا لطفاً *متن رسید واریز* خود را ارسال کنید. 📝\n"
+            "(مثلاً وضعیت، تاریخ، مبلغ، کد پیگیری و ...)"
+        )
+    
+    elif step == 'waiting_for_receipt':
+        # مشتری متن رسید رو فرستاد
+        username = get_username(update)
+        order_id = save_order(
+            user_id, username, user_data['name'], user_data['phone'],
+            user_data['address'], user_data['product_name'], user_data['product_code'],
+            user_data['quantity'], user_data['total_price'], text
+        )
+        decrease_stock(user_data['product_code'], user_data['quantity'])
+        
+        await update.message.reply_text(
+            f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
+            f"🆔 شماره سفارش: {order_id}\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+            f"👤 نام: {user_data['name']}\n"
+            f"📞 تلفن: {user_data['phone']}\n"
+            f"📍 آدرس: {user_data['address']}\n\n"
+            f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
+        )
+        
+        admin_msg = (
+            f"🔔 سفارش جدید ثبت شد!\n\n"
+            f"🆔 شماره: {order_id}\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+            f"👤 نام: {user_data['name']}\n"
+            f"📞 تلفن: {user_data['phone']}\n"
+            f"📍 آدرس: {user_data['address']}\n"
+            f"🆔 شناسه کاربر: {user_id}\n"
+            f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}\n\n"
+            f"📝 متن رسید:\n{text}"
+        )
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
+        except Exception as e:
+            print("خطا در ارسال به مدیر:", e)
+        
+        delete_user_state(user_id)
 
 def main():
     init_db()
@@ -362,7 +331,7 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
-    # هندلر عمومی بدون فیلتر - همه پیام‌ها رو می‌گیره
+    # هندلر بدون فیلتر - همه پیام‌ها رو می‌گیره
     app.add_handler(MessageHandler(handle_message))
     app.run_polling()
 
