@@ -20,6 +20,19 @@ def init_db():
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   code TEXT UNIQUE, name TEXT, price TEXT,
                   stock INTEGER DEFAULT 1)''')
+    # جدول حافظه کاربران (به جای دیکشنری در رم)
+    c.execute('''CREATE TABLE IF NOT EXISTS user_states
+                 (user_id INTEGER PRIMARY KEY,
+                  step TEXT,
+                  product_code TEXT,
+                  product_name TEXT,
+                  product_price TEXT,
+                  stock INTEGER,
+                  quantity INTEGER,
+                  name TEXT,
+                  phone TEXT,
+                  address TEXT,
+                  total_price TEXT)''')
     conn.commit()
     conn.close()
 
@@ -86,8 +99,38 @@ def get_orders():
     conn.close()
     return rows
 
-# --- حافظه ---
-user_states = {}
+# --- توابع حافظه کاربر (دیتابیس) ---
+def save_user_state(user_id, data):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("""INSERT OR REPLACE INTO user_states 
+                 (user_id, step, product_code, product_name, product_price, stock,
+                  quantity, name, phone, address, total_price)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+              (user_id, data.get('step'), data.get('product_code'), data.get('product_name'),
+               data.get('product_price'), data.get('stock'), data.get('quantity'),
+               data.get('name'), data.get('phone'), data.get('address'), data.get('total_price')))
+    conn.commit()
+    conn.close()
+
+def get_user_state(user_id):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("SELECT step, product_code, product_name, product_price, stock, quantity, name, phone, address, total_price FROM user_states WHERE user_id = ?", (user_id,))
+    row = c.fetchone()
+    conn.close()
+    if not row:
+        return None
+    keys = ['step', 'product_code', 'product_name', 'product_price', 'stock',
+            'quantity', 'name', 'phone', 'address', 'total_price']
+    return dict(zip(keys, row))
+
+def delete_user_state(user_id):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("DELETE FROM user_states WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
 
 def get_user_id(update):
     if hasattr(update, 'effective_user') and update.effective_user:
@@ -110,7 +153,6 @@ def get_username(update):
     return "ندارد"
 
 def is_valid_phone(text):
-    # شماره موبایل ایران: ۱۱ رقم و با ۰۹ شروع شود
     return bool(re.match(r'^09\d{9}$', text.strip()))
 
 # --- دستورها ---
@@ -122,7 +164,7 @@ async def start(update, context):
         await update.message.reply_text("سلام! فعلاً محصولی برای سفارش موجود نیست. لطفاً بعداً مراجعه کنید. 🙏")
         return
     
-    user_states[user_id] = {'step': 'waiting_for_product'}
+    save_user_state(user_id, {'step': 'waiting_for_product'})
     
     text = "سلام! به ربات ثبت سفارش خوش آمدید. 👋\n\n"
     text += "لطفاً کد محصول مورد نظر را از لیست زیر بفرستید:\n\n"
@@ -133,7 +175,7 @@ async def start(update, context):
 
 async def cancel(update, context):
     user_id = get_user_id(update)
-    user_states.pop(user_id, None)
+    delete_user_state(user_id)
     await update.message.reply_text("سفارش لغو شد. برای شروع دوباره /start را بزنید.")
 
 async def orders(update, context):
@@ -184,7 +226,7 @@ async def addproduct(update, context):
 async def handle_message(update, context):
     user_id = get_user_id(update)
     text = update.message.text
-    user_data = user_states.get(user_id)
+    user_data = get_user_state(user_id)
 
     if not user_data:
         await update.message.reply_text("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
@@ -201,11 +243,12 @@ async def handle_message(update, context):
             return
         
         pcode, name, price, stock = product
-        user_data['product_code'] = pcode
-        user_data['product_name'] = name
-        user_data['product_price'] = price
-        user_data['stock'] = stock
-        user_data['step'] = 'waiting_for_quantity'
+        user_data.update({
+            'product_code': pcode, 'product_name': name,
+            'product_price': price, 'stock': stock,
+            'step': 'waiting_for_quantity'
+        })
+        save_user_state(user_id, user_data)
         
         await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
     
@@ -218,10 +261,12 @@ async def handle_message(update, context):
             await update.message.reply_text(f"لطفاً یک عدد بین ۱ تا {user_data['stock']} بفرستید.")
             return
         
-        user_data['quantity'] = qty
         total = int(user_data['product_price']) * qty
-        user_data['total_price'] = str(total)
-        user_data['step'] = 'waiting_for_name'
+        user_data.update({
+            'quantity': qty, 'total_price': str(total),
+            'step': 'waiting_for_name'
+        })
+        save_user_state(user_id, user_data)
         
         await update.message.reply_text(
             f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\n"
@@ -229,8 +274,8 @@ async def handle_message(update, context):
         )
     
     elif step == 'waiting_for_name':
-        user_data['name'] = text
-        user_data['step'] = 'waiting_for_phone'
+        user_data.update({'name': text, 'step': 'waiting_for_phone'})
+        save_user_state(user_id, user_data)
         await update.message.reply_text("ممنون! حالا شماره موبایل خودتون رو بنویسید (مثال: 09123456789):")
     
     elif step == 'waiting_for_phone':
@@ -238,37 +283,35 @@ async def handle_message(update, context):
             await update.message.reply_text("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
             return
         
-        user_data['phone'] = text.strip()
-        user_data['step'] = 'waiting_for_address'
+        user_data.update({'phone': text.strip(), 'step': 'waiting_for_address'})
+        save_user_state(user_id, user_data)
         await update.message.reply_text("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
     
     elif step == 'waiting_for_address':
-        user_data['address'] = text
-        user_data['step'] = 'waiting_for_receipt'
+        user_data.update({'address': text, 'step': 'waiting_for_receipt'})
+        save_user_state(user_id, user_data)
         await update.message.reply_text(
             "✅ اطلاعات ثبت شد.\n\n"
             "حالا لطفاً عکس رسید واریز خود را ارسال کنید. 📸"
         )
 
-# --- هندلر عکس (رسید) ---
+# --- هندلر عکس ---
 async def handle_photo(update, context):
     user_id = get_user_id(update)
-    user_data = user_states.get(user_id)
+    user_data = get_user_state(user_id)
 
     if not user_data or user_data.get('step') != 'waiting_for_receipt':
         await update.message.reply_text("برای ثبت سفارش، ابتدا /start را بزنید و مراحل را کامل کنید.")
         return
 
-    # دریافت عکس
-    photo = update.message.photo[-1] if update.message.photo else None
+    photo = update.message.photo[-1] if hasattr(update.message, 'photo') and update.message.photo else None
     if not photo:
         await update.message.reply_text("لطفاً یک عکس معتبر ارسال کنید.")
         return
     
     file_id = photo.file_id
-    
-    # ذخیره سفارش
     username = get_username(update)
+    
     order_id = save_order(
         user_id, username, user_data['name'], user_data['phone'],
         user_data['address'], user_data['product_name'], user_data['product_code'],
@@ -277,7 +320,6 @@ async def handle_photo(update, context):
     update_receipt(order_id, file_id)
     decrease_stock(user_data['product_code'], user_data['quantity'])
     
-    # پیام تایید به مشتری
     await update.message.reply_text(
         f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
         f"🆔 شماره سفارش: {order_id}\n"
@@ -289,7 +331,6 @@ async def handle_photo(update, context):
         f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
     )
     
-    # پیام به مدیر
     admin_msg = (
         f"🔔 سفارش جدید ثبت شد!\n\n"
         f"🆔 شماره: {order_id}\n"
@@ -303,12 +344,11 @@ async def handle_photo(update, context):
     )
     try:
         await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
-        # ارسال عکس رسید به مدیر
         await context.bot.send_photo(chat_id=ADMIN_ID, photo=file_id, caption="📸 رسید واریز")
     except Exception as e:
         print("خطا در ارسال به مدیر:", e)
     
-    del user_states[user_id]
+    delete_user_state(user_id)
 
 def main():
     init_db()
