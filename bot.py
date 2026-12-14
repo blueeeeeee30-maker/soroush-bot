@@ -354,7 +354,7 @@ def main():
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
     # حذف filters.PHOTO و استفاده از هندلر عمومی
-    app.add_handler(MessageHandler(filters.ALL, handle_message))
+    app.add_handler(MessageHandler(handle_message))
     app.run_polling()
 
 if __name__ == "__main__":
