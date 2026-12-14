@@ -1,5 +1,6 @@
 import sqlite3
 import os
+import re
 from soroush_bot import Application, CommandHandler, MessageHandler, filters
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -11,9 +12,10 @@ def init_db():
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS orders
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  customer_id INTEGER, name TEXT, phone TEXT,
+                  customer_id INTEGER, username TEXT, name TEXT, phone TEXT,
                   address TEXT, product TEXT, product_code TEXT,
-                  status TEXT DEFAULT 'pending')''')
+                  quantity INTEGER, total_price TEXT,
+                  receipt TEXT, status TEXT DEFAULT 'pending')''')
     c.execute('''CREATE TABLE IF NOT EXISTS products
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   code TEXT UNIQUE, name TEXT, price TEXT,
@@ -50,27 +52,36 @@ def get_product_by_code(code):
     conn.close()
     return row
 
-def decrease_stock(code):
+def decrease_stock(code, qty):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("UPDATE products SET stock = stock - 1 WHERE code = ? AND stock > 0", (code,))
+    c.execute("UPDATE products SET stock = stock - ? WHERE code = ? AND stock >= ?", (qty, code, qty))
     conn.commit()
     conn.close()
 
-def save_order(customer_id, name, phone, address, product_name, product_code):
+def save_order(customer_id, username, name, phone, address, product_name, product_code, quantity, total_price):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("INSERT INTO orders (customer_id, name, phone, address, product, product_code) VALUES (?, ?, ?, ?, ?, ?)",
-              (customer_id, name, phone, address, product_name, product_code))
+    c.execute("""INSERT INTO orders 
+                 (customer_id, username, name, phone, address, product, product_code, quantity, total_price, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+              (customer_id, username, name, phone, address, product_name, product_code, quantity, total_price))
     order_id = c.lastrowid
     conn.commit()
     conn.close()
     return order_id
 
+def update_receipt(order_id, file_id):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("UPDATE orders SET receipt = ? WHERE id = ?", (file_id, order_id))
+    conn.commit()
+    conn.close()
+
 def get_orders():
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("SELECT id, name, phone, address, product, product_code FROM orders ORDER BY id DESC LIMIT 20")
+    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price FROM orders ORDER BY id DESC LIMIT 20")
     rows = c.fetchall()
     conn.close()
     return rows
@@ -88,6 +99,19 @@ def get_user_id(update):
     elif hasattr(update.message, 'from_user') and update.message.from_user:
         return update.message.from_user.id
     return str(update.message.message_id)
+
+def get_username(update):
+    if hasattr(update, 'from_user') and update.from_user and update.from_user.username:
+        return update.from_user.username
+    elif hasattr(update, 'effective_user') and update.effective_user and update.effective_user.username:
+        return update.effective_user.username
+    elif hasattr(update.message, 'from_user') and update.message.from_user and update.message.from_user.username:
+        return update.message.from_user.username
+    return "ندارد"
+
+def is_valid_phone(text):
+    # شماره موبایل ایران: ۱۱ رقم و با ۰۹ شروع شود
+    return bool(re.match(r'^09\d{9}$', text.strip()))
 
 # --- دستورها ---
 async def start(update, context):
@@ -125,7 +149,8 @@ async def orders(update, context):
     
     text = "📋 لیست سفارش‌های اخیر:\n\n"
     for o in orders_list:
-        text += f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]} | 📍 {o[3]} | 🛍 {o[4]} ({o[5]})\n"
+        text += (f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]} | 📍 {o[3]}\n"
+                 f"🛍 {o[4]} ({o[5]}) × {o[6]} | 💰 {o[7]} تومان\n\n")
     
     await update.message.reply_text(text)
 
@@ -155,7 +180,7 @@ async def addproduct(update, context):
     else:
         await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- هندلر پیام‌ها ---
+# --- هندلر پیام‌های متنی ---
 async def handle_message(update, context):
     user_id = get_user_id(update)
     text = update.message.text
@@ -179,52 +204,111 @@ async def handle_message(update, context):
         user_data['product_code'] = pcode
         user_data['product_name'] = name
         user_data['product_price'] = price
+        user_data['stock'] = stock
+        user_data['step'] = 'waiting_for_quantity'
+        
+        await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
+    
+    elif step == 'waiting_for_quantity':
+        try:
+            qty = int(text.strip())
+            if qty < 1 or qty > user_data['stock']:
+                raise ValueError
+        except ValueError:
+            await update.message.reply_text(f"لطفاً یک عدد بین ۱ تا {user_data['stock']} بفرستید.")
+            return
+        
+        user_data['quantity'] = qty
+        total = int(user_data['product_price']) * qty
+        user_data['total_price'] = str(total)
         user_data['step'] = 'waiting_for_name'
         
-        await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nلطفاً نام و نام خانوادگی خودتون رو بنویسید:")
+        await update.message.reply_text(
+            f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\n"
+            f"لطفاً نام و نام خانوادگی خودتون رو بنویسید:"
+        )
     
     elif step == 'waiting_for_name':
         user_data['name'] = text
         user_data['step'] = 'waiting_for_phone'
-        await update.message.reply_text("ممنون! حالا شماره تماس خودتون رو بنویسید:")
+        await update.message.reply_text("ممنون! حالا شماره موبایل خودتون رو بنویسید (مثال: 09123456789):")
     
     elif step == 'waiting_for_phone':
-        user_data['phone'] = text
+        if not is_valid_phone(text):
+            await update.message.reply_text("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
+            return
+        
+        user_data['phone'] = text.strip()
         user_data['step'] = 'waiting_for_address'
         await update.message.reply_text("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
     
     elif step == 'waiting_for_address':
         user_data['address'] = text
-        
-        decrease_stock(user_data['product_code'])
-        
-        order_id = save_order(user_id, user_data['name'], user_data['phone'],
-                              user_data['address'], user_data['product_name'],
-                              user_data['product_code'])
-        
+        user_data['step'] = 'waiting_for_receipt'
         await update.message.reply_text(
-            f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) - {user_data['product_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}\n\n"
-            f"همکاران ما به زودی با شما تماس می‌گیرند."
+            "✅ اطلاعات ثبت شد.\n\n"
+            "حالا لطفاً عکس رسید واریز خود را ارسال کنید. 📸"
         )
-        
-        admin_msg = (
-            f"🔔 سفارش جدید ثبت شد!\n\n"
-            f"🆔 شماره: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) - {user_data['product_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}"
-        )
-        try:
-            await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
-        except Exception as e:
-            print("خطا در ارسال به مدیر:", e)
-        
-        del user_states[user_id]
+
+# --- هندلر عکس (رسید) ---
+async def handle_photo(update, context):
+    user_id = get_user_id(update)
+    user_data = user_states.get(user_id)
+
+    if not user_data or user_data.get('step') != 'waiting_for_receipt':
+        await update.message.reply_text("برای ثبت سفارش، ابتدا /start را بزنید و مراحل را کامل کنید.")
+        return
+
+    # دریافت عکس
+    photo = update.message.photo[-1] if update.message.photo else None
+    if not photo:
+        await update.message.reply_text("لطفاً یک عکس معتبر ارسال کنید.")
+        return
+    
+    file_id = photo.file_id
+    
+    # ذخیره سفارش
+    username = get_username(update)
+    order_id = save_order(
+        user_id, username, user_data['name'], user_data['phone'],
+        user_data['address'], user_data['product_name'], user_data['product_code'],
+        user_data['quantity'], user_data['total_price']
+    )
+    update_receipt(order_id, file_id)
+    decrease_stock(user_data['product_code'], user_data['quantity'])
+    
+    # پیام تایید به مشتری
+    await update.message.reply_text(
+        f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
+        f"🆔 شماره سفارش: {order_id}\n"
+        f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+        f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+        f"👤 نام: {user_data['name']}\n"
+        f"📞 تلفن: {user_data['phone']}\n"
+        f"📍 آدرس: {user_data['address']}\n\n"
+        f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
+    )
+    
+    # پیام به مدیر
+    admin_msg = (
+        f"🔔 سفارش جدید ثبت شد!\n\n"
+        f"🆔 شماره: {order_id}\n"
+        f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+        f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+        f"👤 نام: {user_data['name']}\n"
+        f"📞 تلفن: {user_data['phone']}\n"
+        f"📍 آدرس: {user_data['address']}\n"
+        f"🆔 شناسه کاربر: {user_id}\n"
+        f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}"
+    )
+    try:
+        await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
+        # ارسال عکس رسید به مدیر
+        await context.bot.send_photo(chat_id=ADMIN_ID, photo=file_id, caption="📸 رسید واریز")
+    except Exception as e:
+        print("خطا در ارسال به مدیر:", e)
+    
+    del user_states[user_id]
 
 def main():
     init_db()
@@ -233,6 +317,7 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
+    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.run_polling()
 
