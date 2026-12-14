@@ -20,7 +20,6 @@ def init_db():
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   code TEXT UNIQUE, name TEXT, price TEXT,
                   stock INTEGER DEFAULT 1)''')
-    # جدول حافظه کاربران (به جای دیکشنری در رم)
     c.execute('''CREATE TABLE IF NOT EXISTS user_states
                  (user_id INTEGER PRIMARY KEY,
                   step TEXT,
@@ -222,30 +221,35 @@ async def addproduct(update, context):
     else:
         await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- هندلر پیام‌های متنی و عکس ---
+# --- هندلر اصلی پیام‌ها (متن + عکس) ---
 async def handle_message(update, context):
     user_id = get_user_id(update)
     
-    # چاپ اطلاعات پیام برای دیباگ
-    print("=== پیام جدید ===")
-    print("متن:", getattr(update.message, 'text', None))
-    print("عکس:", getattr(update.message, 'photo', None))
-    print("دокумент:", getattr(update.message, 'document', None))
-    
-    # بررسی اینکه آیا پیام عکس دارد
+    # بررسی اینکه آیا پیام عکس دارد یا نه
     has_photo = False
     file_id = None
     
     if hasattr(update.message, 'photo') and update.message.photo:
         has_photo = True
-        file_id = update.message.photo[-1].file_id
+        try:
+            file_id = update.message.photo[-1].file_id
+        except:
+            try:
+                file_id = update.message.photo.file_id
+            except:
+                file_id = None
     elif hasattr(update.message, 'document') and update.message.document:
         has_photo = True
-        file_id = update.message.document.file_id
+        file_id = getattr(update.message.document, 'file_id', None)
     
     user_data = get_user_state(user_id)
     
+    # اگر عکس بود و توی مرحله انتظار رسید بودیم
     if has_photo and user_data and user_data.get('step') == 'waiting_for_receipt':
+        if not file_id:
+            await update.message.reply_text("عکس دریافت شد اما قابل پردازش نیست. لطفاً دوباره بفرستید.")
+            return
+        
         username = get_username(update)
         order_id = save_order(
             user_id, username, user_data['name'], user_data['phone'],
@@ -286,11 +290,16 @@ async def handle_message(update, context):
         delete_user_state(user_id)
         return
     
+    # اگر عکس بود ولی مرحله‌ش درست نبود
     if has_photo:
         await update.message.reply_text("عکس دریافت شد، اما در این مرحله نیازی به عکس نیست.")
         return
     
-    text = update.message.text
+    # از اینجا به بعد فقط پیام متنی است
+    text = getattr(update.message, 'text', None)
+    if not text:
+        return
+    
     if not user_data:
         await update.message.reply_text("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
         return
@@ -353,7 +362,7 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
-    # حذف filters.PHOTO و استفاده از هندلر عمومی
+    # هندلر عمومی بدون فیلتر - همه پیام‌ها رو می‌گیره
     app.add_handler(MessageHandler(handle_message))
     app.run_polling()
 
