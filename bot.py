@@ -9,45 +9,59 @@ ADMIN_ID = 21027552
 def init_db():
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    # جدول سفارش‌ها
     c.execute('''CREATE TABLE IF NOT EXISTS orders
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   customer_id INTEGER, name TEXT, phone TEXT,
-                  address TEXT, product TEXT, status TEXT DEFAULT 'pending')''')
-    # جدول محصولات
+                  address TEXT, product TEXT, product_code TEXT,
+                  status TEXT DEFAULT 'pending')''')
     c.execute('''CREATE TABLE IF NOT EXISTS products
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  name TEXT, price TEXT, stock INTEGER DEFAULT 1)''')
+                  code TEXT UNIQUE, name TEXT, price TEXT,
+                  stock INTEGER DEFAULT 1)''')
     conn.commit()
     conn.close()
 
-def add_product(name, price, stock=1):
+def add_product(code, name, price, stock=1):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("INSERT INTO products (name, price, stock) VALUES (?, ?, ?)", (name, price, stock))
-    conn.commit()
-    conn.close()
+    try:
+        c.execute("INSERT INTO products (code, name, price, stock) VALUES (?, ?, ?, ?)",
+                  (code, name, price, stock))
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        return False
+    finally:
+        conn.close()
 
 def get_products():
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("SELECT id, name, price, stock FROM products WHERE stock > 0")
+    c.execute("SELECT code, name, price, stock FROM products WHERE stock > 0")
     rows = c.fetchall()
     conn.close()
     return rows
 
-def decrease_stock(product_id):
+def get_product_by_code(code):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("UPDATE products SET stock = stock - 1 WHERE id = ? AND stock > 0", (product_id,))
+    c.execute("SELECT code, name, price, stock FROM products WHERE code = ? AND stock > 0", (code,))
+    row = c.fetchone()
+    conn.close()
+    return row
+
+def decrease_stock(code):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("UPDATE products SET stock = stock - 1 WHERE code = ? AND stock > 0", (code,))
     conn.commit()
     conn.close()
 
-def save_order(customer_id, name, phone, address, product):
+def save_order(customer_id, name, phone, address, product_name, product_code):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("INSERT INTO orders (customer_id, name, phone, address, product) VALUES (?, ?, ?, ?, ?)",
-              (customer_id, name, phone, address, product))
+    c.execute("INSERT INTO orders (customer_id, name, phone, address, product, product_code) VALUES (?, ?, ?, ?, ?, ?)",
+              (customer_id, name, phone, address, product_name, product_code))
     order_id = c.lastrowid
     conn.commit()
     conn.close()
@@ -56,7 +70,7 @@ def save_order(customer_id, name, phone, address, product):
 def get_orders():
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
-    c.execute("SELECT id, name, phone, address, product FROM orders ORDER BY id DESC LIMIT 20")
+    c.execute("SELECT id, name, phone, address, product, product_code FROM orders ORDER BY id DESC LIMIT 20")
     rows = c.fetchall()
     conn.close()
     return rows
@@ -86,11 +100,10 @@ async def start(update, context):
     
     user_states[user_id] = {'step': 'waiting_for_product'}
     
-    # ساخت لیست محصولات
     text = "سلام! به ربات ثبت سفارش خوش آمدید. 👋\n\n"
-    text += "لطفاً محصول مورد نظر خود را از لیست زیر انتخاب کنید (شماره‌اش را بفرستید):\n\n"
-    for i, (pid, name, price, stock) in enumerate(products, 1):
-        text += f"{i}. {name} - {price} تومان (موجودی: {stock})\n"
+    text += "لطفاً کد محصول مورد نظر را از لیست زیر بفرستید:\n\n"
+    for code, name, price, stock in products:
+        text += f"🔹 [{code}] {name} - {price} تومان (موجودی: {stock})\n"
     
     await update.message.reply_text(text)
 
@@ -112,7 +125,7 @@ async def orders(update, context):
     
     text = "📋 لیست سفارش‌های اخیر:\n\n"
     for o in orders_list:
-        text += f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]} | 📍 {o[3]} | 🛍 {o[4]}\n"
+        text += f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]} | 📍 {o[3]} | 🛍 {o[4]} ({o[5]})\n"
     
     await update.message.reply_text(text)
 
@@ -122,20 +135,25 @@ async def addproduct(update, context):
         await update.message.reply_text("شما دسترسی به این دستور ندارید.")
         return
     
-    # فرمت: /addproduct اسم محصول | قیمت | موجودی
     text = update.message.text.replace('/addproduct', '').strip()
     parts = [p.strip() for p in text.split('|')]
     
-    if len(parts) < 2:
-        await update.message.reply_text("فرمت درست:\n/addproduct نام محصول | قیمت | موجودی\nمثال: /addproduct پیراهن | 250000 | 5")
+    if len(parts) < 3:
+        await update.message.reply_text(
+            "فرمت درست:\n/addproduct کد | نام | قیمت | موجودی\n"
+            "مثال: /addproduct A1001 | پیراهن | 250000 | 5"
+        )
         return
     
-    name = parts[0]
-    price = parts[1]
-    stock = int(parts[2]) if len(parts) > 2 else 1
+    code = parts[0]
+    name = parts[1]
+    price = parts[2]
+    stock = int(parts[3]) if len(parts) > 3 else 1
     
-    add_product(name, price, stock)
-    await update.message.reply_text(f"✅ محصول «{name}» با قیمت {price} و موجودی {stock} اضافه شد.")
+    if add_product(code, name, price, stock):
+        await update.message.reply_text(f"✅ محصول «{name}» با کد {code} اضافه شد.")
+    else:
+        await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
 # --- هندلر پیام‌ها ---
 async def handle_message(update, context):
@@ -150,22 +168,20 @@ async def handle_message(update, context):
     step = user_data.get('step')
 
     if step == 'waiting_for_product':
-        products = get_products()
-        try:
-            choice = int(text) - 1
-            if choice < 0 or choice >= len(products):
-                raise ValueError
-        except ValueError:
-            await update.message.reply_text("لطفاً فقط شماره محصول را از لیست بفرستید.")
+        code = text.strip()
+        product = get_product_by_code(code)
+        
+        if not product:
+            await update.message.reply_text("❌ محصولی با این کد موجود نیست. لطفاً کد را از لیست دوباره بررسی کنید.")
             return
         
-        pid, name, price, stock = products[choice]
-        user_data['product_id'] = pid
+        pcode, name, price, stock = product
+        user_data['product_code'] = pcode
         user_data['product_name'] = name
         user_data['product_price'] = price
         user_data['step'] = 'waiting_for_name'
         
-        await update.message.reply_text(f"شما «{name}» را انتخاب کردید. ✅\n\nلطفاً نام و نام خانوادگی خودتون رو بنویسید:")
+        await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nلطفاً نام و نام خانوادگی خودتون رو بنویسید:")
     
     elif step == 'waiting_for_name':
         user_data['name'] = text
@@ -180,28 +196,25 @@ async def handle_message(update, context):
     elif step == 'waiting_for_address':
         user_data['address'] = text
         
-        # کم کردن موجودی
-        decrease_stock(user_data['product_id'])
+        decrease_stock(user_data['product_code'])
         
-        # ذخیره سفارش
         order_id = save_order(user_id, user_data['name'], user_data['phone'],
-                              user_data['address'], user_data['product_name'])
+                              user_data['address'], user_data['product_name'],
+                              user_data['product_code'])
         
-        # پیام تایید به مشتری
         await update.message.reply_text(
             f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
-            f"🛍 محصول: {user_data['product_name']} ({user_data['product_price']} تومان)\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) - {user_data['product_price']} تومان\n"
             f"👤 نام: {user_data['name']}\n"
             f"📞 تلفن: {user_data['phone']}\n"
             f"📍 آدرس: {user_data['address']}\n\n"
             f"همکاران ما به زودی با شما تماس می‌گیرند."
         )
         
-        # پیام به مدیر
         admin_msg = (
             f"🔔 سفارش جدید ثبت شد!\n\n"
             f"🆔 شماره: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} ({user_data['product_price']} تومان)\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) - {user_data['product_price']} تومان\n"
             f"👤 نام: {user_data['name']}\n"
             f"📞 تلفن: {user_data['phone']}\n"
             f"📍 آدرس: {user_data['address']}"
