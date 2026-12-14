@@ -222,12 +222,75 @@ async def addproduct(update, context):
     else:
         await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- هندلر پیام‌های متنی ---
+# --- هندلر پیام‌های متنی و عکس ---
 async def handle_message(update, context):
     user_id = get_user_id(update)
-    text = update.message.text
+    
+    # چاپ اطلاعات پیام برای دیباگ
+    print("=== پیام جدید ===")
+    print("متن:", getattr(update.message, 'text', None))
+    print("عکس:", getattr(update.message, 'photo', None))
+    print("دокумент:", getattr(update.message, 'document', None))
+    
+    # بررسی اینکه آیا پیام عکس دارد
+    has_photo = False
+    file_id = None
+    
+    if hasattr(update.message, 'photo') and update.message.photo:
+        has_photo = True
+        file_id = update.message.photo[-1].file_id
+    elif hasattr(update.message, 'document') and update.message.document:
+        has_photo = True
+        file_id = update.message.document.file_id
+    
     user_data = get_user_state(user_id)
-
+    
+    if has_photo and user_data and user_data.get('step') == 'waiting_for_receipt':
+        username = get_username(update)
+        order_id = save_order(
+            user_id, username, user_data['name'], user_data['phone'],
+            user_data['address'], user_data['product_name'], user_data['product_code'],
+            user_data['quantity'], user_data['total_price']
+        )
+        update_receipt(order_id, file_id)
+        decrease_stock(user_data['product_code'], user_data['quantity'])
+        
+        await update.message.reply_text(
+            f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
+            f"🆔 شماره سفارش: {order_id}\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+            f"👤 نام: {user_data['name']}\n"
+            f"📞 تلفن: {user_data['phone']}\n"
+            f"📍 آدرس: {user_data['address']}\n\n"
+            f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
+        )
+        
+        admin_msg = (
+            f"🔔 سفارش جدید ثبت شد!\n\n"
+            f"🆔 شماره: {order_id}\n"
+            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
+            f"👤 نام: {user_data['name']}\n"
+            f"📞 تلفن: {user_data['phone']}\n"
+            f"📍 آدرس: {user_data['address']}\n"
+            f"🆔 شناسه کاربر: {user_id}\n"
+            f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}"
+        )
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
+            await context.bot.send_photo(chat_id=ADMIN_ID, photo=file_id, caption="📸 رسید واریز")
+        except Exception as e:
+            print("خطا در ارسال به مدیر:", e)
+        
+        delete_user_state(user_id)
+        return
+    
+    if has_photo:
+        await update.message.reply_text("عکس دریافت شد، اما در این مرحله نیازی به عکس نیست.")
+        return
+    
+    text = update.message.text
     if not user_data:
         await update.message.reply_text("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
         return
@@ -237,11 +300,9 @@ async def handle_message(update, context):
     if step == 'waiting_for_product':
         code = text.strip()
         product = get_product_by_code(code)
-        
         if not product:
             await update.message.reply_text("❌ محصولی با این کد موجود نیست. لطفاً کد را از لیست دوباره بررسی کنید.")
             return
-        
         pcode, name, price, stock = product
         user_data.update({
             'product_code': pcode, 'product_name': name,
@@ -249,7 +310,6 @@ async def handle_message(update, context):
             'step': 'waiting_for_quantity'
         })
         save_user_state(user_id, user_data)
-        
         await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
     
     elif step == 'waiting_for_quantity':
@@ -260,18 +320,13 @@ async def handle_message(update, context):
         except ValueError:
             await update.message.reply_text(f"لطفاً یک عدد بین ۱ تا {user_data['stock']} بفرستید.")
             return
-        
         total = int(user_data['product_price']) * qty
         user_data.update({
             'quantity': qty, 'total_price': str(total),
             'step': 'waiting_for_name'
         })
         save_user_state(user_id, user_data)
-        
-        await update.message.reply_text(
-            f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\n"
-            f"لطفاً نام و نام خانوادگی خودتون رو بنویسید:"
-        )
+        await update.message.reply_text(f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\nلطفاً نام و نام خانوادگی خودتون رو بنویسید:")
     
     elif step == 'waiting_for_name':
         user_data.update({'name': text, 'step': 'waiting_for_phone'})
@@ -282,7 +337,6 @@ async def handle_message(update, context):
         if not is_valid_phone(text):
             await update.message.reply_text("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
             return
-        
         user_data.update({'phone': text.strip(), 'step': 'waiting_for_address'})
         save_user_state(user_id, user_data)
         await update.message.reply_text("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
@@ -290,65 +344,7 @@ async def handle_message(update, context):
     elif step == 'waiting_for_address':
         user_data.update({'address': text, 'step': 'waiting_for_receipt'})
         save_user_state(user_id, user_data)
-        await update.message.reply_text(
-            "✅ اطلاعات ثبت شد.\n\n"
-            "حالا لطفاً عکس رسید واریز خود را ارسال کنید. 📸"
-        )
-
-# --- هندلر عکس ---
-async def handle_photo(update, context):
-    user_id = get_user_id(update)
-    user_data = get_user_state(user_id)
-
-    if not user_data or user_data.get('step') != 'waiting_for_receipt':
-        await update.message.reply_text("برای ثبت سفارش، ابتدا /start را بزنید و مراحل را کامل کنید.")
-        return
-
-    photo = update.message.photo[-1] if hasattr(update.message, 'photo') and update.message.photo else None
-    if not photo:
-        await update.message.reply_text("لطفاً یک عکس معتبر ارسال کنید.")
-        return
-    
-    file_id = photo.file_id
-    username = get_username(update)
-    
-    order_id = save_order(
-        user_id, username, user_data['name'], user_data['phone'],
-        user_data['address'], user_data['product_name'], user_data['product_code'],
-        user_data['quantity'], user_data['total_price']
-    )
-    update_receipt(order_id, file_id)
-    decrease_stock(user_data['product_code'], user_data['quantity'])
-    
-    await update.message.reply_text(
-        f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
-        f"🆔 شماره سفارش: {order_id}\n"
-        f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-        f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-        f"👤 نام: {user_data['name']}\n"
-        f"📞 تلفن: {user_data['phone']}\n"
-        f"📍 آدرس: {user_data['address']}\n\n"
-        f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
-    )
-    
-    admin_msg = (
-        f"🔔 سفارش جدید ثبت شد!\n\n"
-        f"🆔 شماره: {order_id}\n"
-        f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-        f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-        f"👤 نام: {user_data['name']}\n"
-        f"📞 تلفن: {user_data['phone']}\n"
-        f"📍 آدرس: {user_data['address']}\n"
-        f"🆔 شناسه کاربر: {user_id}\n"
-        f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}"
-    )
-    try:
-        await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
-        await context.bot.send_photo(chat_id=ADMIN_ID, photo=file_id, caption="📸 رسید واریز")
-    except Exception as e:
-        print("خطا در ارسال به مدیر:", e)
-    
-    delete_user_state(user_id)
+        await update.message.reply_text("✅ اطلاعات ثبت شد.\n\nحالا لطفاً عکس رسید واریز خود را ارسال کنید. 📸")
 
 def main():
     init_db()
@@ -357,8 +353,8 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    # حذف filters.PHOTO و استفاده از هندلر عمومی
+    app.add_handler(MessageHandler(filters.ALL, handle_message))
     app.run_polling()
 
 if __name__ == "__main__":
