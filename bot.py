@@ -314,7 +314,7 @@ async def editstock_handler(message: Message):
     update_stock(code, new_stock)
     await message.answer(f"✅ موجودی محصول {code} به {new_stock} تغییر یافت.")
 
-# --- دستور /addsub (مدیر) ---
+# --- دستور /addsub (مدیر اصلی) ---
 @dp.message(Command("addsub"))
 async def addsub_handler(message: Message):
     if str(message.from_user.id) != str(ADMIN_ID):
@@ -323,7 +323,7 @@ async def addsub_handler(message: Message):
     text = message.text.replace('/addsub', '').strip()
     parts = [p.strip() for p in text.split('|')]
     if len(parts) < 2:
-        await message.answer("فرمت: /addsub آیدی_عددید | تعداد_روز")
+        await message.answer("فرمت: /addsub آیدی_عددی | تعداد_روز")
         return
     user_id, days = int(parts[0]), int(parts[1])
     expire = add_subscriber(user_id, days)
@@ -336,6 +336,19 @@ async def handle_message(message: Message):
         return
     user_id = message.from_user.id
     user_data = get_user_state(user_id)
+
+    # اول بررسی کن آیا منتظر کد پیگیری هستیم
+    if user_data and str(user_data.get('step', '')).startswith('waiting_for_tracking_'):
+        order_id = int(user_data['step'].split('_')[-1])
+        tracking_code = message.text.strip()
+        update_tracking_code(order_id, tracking_code)
+        order = get_order(order_id)
+        if order:
+            await bot.send_message(chat_id=order[1], text=f"📮 کد پیگیری سفارش شما: {tracking_code}")
+        await message.answer(f"✅ کد پیگیری {tracking_code} برای سفارش {order_id} ثبت و برای مشتری ارسال شد.")
+        delete_user_state(user_id)
+        return
+
     if not user_data:
         await message.answer("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
         return
@@ -397,7 +410,6 @@ async def handle_message(message: Message):
             f"📍 آدرس: {user_data['address']}\n\n"
             f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
         )
-        # پیام به مدیر با دکمه‌های شیشه‌ای
         admin_msg = (
             f"🔔 سفارش جدید ثبت شد!\n\n"
             f"🆔 شماره: {order_id}\n"
@@ -425,6 +437,8 @@ async def handle_message(message: Message):
 @dp.callback_query()
 async def callback_handler(callback: CallbackQuery):
     data = callback.data
+    user_id = callback.from_user.id
+
     if data.startswith("approve_"):
         order_id = int(data.split("_")[1])
         update_order_status(order_id, "approved")
@@ -432,6 +446,7 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"✅ سفارش شما با شماره {order_id} تایید شد.")
         await callback.answer("سفارش تایید شد.")
+
     elif data.startswith("reject_"):
         order_id = int(data.split("_")[1])
         update_order_status(order_id, "rejected")
@@ -439,26 +454,12 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"❌ سفارش شما با شماره {order_id} رد شد.")
         await callback.answer("سفارش رد شد.")
+
     elif data.startswith("tracking_"):
         order_id = int(data.split("_")[1])
-        await callback.answer("لطفاً کد پیگیری را وارد کنید:")
-        # ذخیره وضعیت انتظار برای کد پیگیری
-        save_user_state(callback.from_user.id, {'step': f'waiting_for_tracking_{order_id}'})
-
-# --- هندلر کد پیگیری ---
-@dp.message()
-async def tracking_handler(message: Message):
-    user_data = get_user_state(message.from_user.id)
-    if not user_data or not user_data.get('step', '').startswith('waiting_for_tracking_'):
-        return
-    order_id = int(user_data['step'].split('_')[-1])
-    tracking_code = message.text.strip()
-    update_tracking_code(order_id, tracking_code)
-    order = get_order(order_id)
-    if order:
-        await bot.send_message(chat_id=order[1], text=f"📮 کد پیگیری سفارش شما: {tracking_code}")
-    await message.answer(f"✅ کد پیگیری {tracking_code} برای سفارش {order_id} ثبت و برای مشتری ارسال شد.")
-    delete_user_state(message.from_user.id)
+        await callback.answer()
+        await bot.send_message(chat_id=user_id, text=f"لطفاً کد پیگیری سفارش {order_id} را وارد کنید:")
+        save_user_state(user_id, {'step': f'waiting_for_tracking_{order_id}'})
 
 # --- اجرا ---
 async def main():
