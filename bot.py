@@ -571,11 +571,15 @@ async def handle_message(message: Message):
             print("خطا در ارسال به مدیر:", e)
         delete_user_state(user_id)
 
-# --- هندلر دکمه‌های شیشه‌ای ---
+# --- هندلر دکمه‌های شیشه‌ای (با ویرایش درجا) ---
 @dp.callback_query()
 async def callback_handler(callback: CallbackQuery):
     data = callback.data
     user_id = callback.from_user.id
+    msg = callback.message
+    chat_id = msg.chat_id if msg else user_id
+    message_id = msg.message_id if msg else None
+    original_text = msg.text if msg else ""
 
     if data.startswith("approve_"):
         order_id = int(data.split("_")[1])
@@ -584,6 +588,15 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"✅ سفارش شما با شماره {order_id} تایید شد.")
         await callback.answer("سفارش تایید شد.")
+        if message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=original_text + "\n\n✅ وضعیت: تایید شد"
+                )
+            except Exception as e:
+                print("خطا در ویرایش پیام:", e)
 
     elif data.startswith("reject_"):
         order_id = int(data.split("_")[1])
@@ -592,17 +605,41 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"❌ سفارش شما با شماره {order_id} رد شد.")
         await callback.answer("سفارش رد شد.")
+        if message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=original_text + "\n\n❌ وضعیت: رد شد"
+                )
+            except Exception as e:
+                print("خطا در ویرایش پیام:", e)
 
     elif data.startswith("tracking_"):
         order_id = int(data.split("_")[1])
         await callback.answer()
-        await bot.send_message(
-            chat_id=user_id,
-            text=f"📮 لطفاً کد پیگیری سفارش {order_id} را وارد کنید:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"back_{order_id}")]
-            ])
-        )
+        if message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=f"📮 لطفاً کد پیگیری سفارش {order_id} را وارد کنید:",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"back_{order_id}")]
+                    ])
+                )
+            except Exception as e:
+                print("خطا در ویرایش پیام:", e)
+                try:
+                    await bot.send_message(
+                        chat_id=user_id,
+                        text=f"📮 لطفاً کد پیگیری سفارش {order_id} را وارد کنید:",
+                        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"back_{order_id}")]
+                        ])
+                    )
+                except Exception as e2:
+                    print("خطا در ارسال پیام جدید:", e2)
         save_user_state(user_id, {'step': f'waiting_for_tracking_{order_id}'})
 
     elif data.startswith("back_"):
@@ -610,7 +647,7 @@ async def callback_handler(callback: CallbackQuery):
         delete_user_state(user_id)
         await callback.answer("بازگشت به حالت اولیه")
         order = get_order(order_id)
-        if order:
+        if order and message_id:
             admin_msg = (
                 f"🔔 سفارش جدید ثبت شد!\n\n"
                 f"🆔 شماره: {order_id}\n"
@@ -626,7 +663,15 @@ async def callback_handler(callback: CallbackQuery):
                 [InlineKeyboardButton(text="❌ رد سفارش", callback_data=f"reject_{order_id}")],
                 [InlineKeyboardButton(text="📮 ثبت کد پیگیری", callback_data=f"tracking_{order_id}")]
             ])
-            await bot.send_message(chat_id=user_id, text=admin_msg, reply_markup=keyboard)
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=admin_msg,
+                    reply_markup=keyboard
+                )
+            except Exception as e:
+                print("خطا در ویرایش پیام:", e)
 
 # --- اجرا ---
 async def main():
