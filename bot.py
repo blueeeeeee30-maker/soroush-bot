@@ -332,7 +332,7 @@ def main():
     app.add_handler(CommandHandler("orders", orders))
     app.add_handler(CommandHandler("addproduct", addproduct))
     # هندلر بدون فیلتر - همه پیام‌ها رو می‌گیره
-    app.add_handler(MessageHandler(handle_message))
+    app.add_handler(MessageHandler(callback=handle_message))
     app.run_polling()
 
 if __name__ == "__main__":
