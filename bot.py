@@ -156,7 +156,6 @@ async def addproduct_handler(message: Message):
     code = parts[0]
     name = parts[1]
     price = parts[2]
-    # ترتیب درست: کد | نام | قیمت | موجودی
     stock = int(parts[3]) if len(parts) > 3 else 1
     
     if add_product(code, name, price, stock):
