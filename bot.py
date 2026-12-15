@@ -8,7 +8,7 @@ from aiosplus.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 21027552
-BUSINESS_NAME = "فروشگاه شما"  # ← اسم کسب‌وکارت را اینجا بذار
+BUSINESS_NAME = "فروشگاه شما"
 
 # --- دیتابیس ---
 def init_db():
@@ -47,6 +47,10 @@ def init_db():
                  (user_id INTEGER PRIMARY KEY,
                   expire_date TEXT,
                   is_active INTEGER DEFAULT 1)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS faq
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  question TEXT,
+                  answer TEXT)''')
     conn.commit()
     conn.close()
 
@@ -159,6 +163,14 @@ def get_orders_by_date(date_str):
     conn.close()
     return rows
 
+def get_orders_by_range(start_date, end_date):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price, status, tracking_code, created_at FROM orders WHERE substr(created_at,1,10) BETWEEN ? AND ? ORDER BY id DESC", (start_date, end_date))
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
 def get_customer(user_id):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
@@ -171,6 +183,28 @@ def save_customer(user_id, name, phone, address):
     conn = sqlite3.connect('orders.db')
     c = conn.cursor()
     c.execute("INSERT OR REPLACE INTO customers (user_id, name, phone, address) VALUES (?, ?, ?, ?)", (user_id, name, phone, address))
+    conn.commit()
+    conn.close()
+
+def add_faq(question, answer):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("INSERT INTO faq (question, answer) VALUES (?, ?)", (question, answer))
+    conn.commit()
+    conn.close()
+
+def get_faqs():
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("SELECT id, question, answer FROM faq ORDER BY id")
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
+def delete_faq(faq_id):
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("DELETE FROM faq WHERE id = ?", (faq_id,))
     conn.commit()
     conn.close()
 
@@ -243,6 +277,15 @@ def check_subscription(user_id):
 def is_valid_phone(text):
     return bool(re.match(r'^09\d{9}$', text.strip()))
 
+def parse_addproduct(text):
+    text = text.replace('/addproduct', '').strip()
+    # پشتیبانی از ویرگول (,) و خط تیره و | به عنوان جداکننده
+    if ',' in text or '،' in text:
+        parts = [p.strip() for p in re.split(r'[,،]', text)]
+    else:
+        parts = [p.strip() for p in text.split('|')]
+    return parts
+
 # --- ربات ---
 bot = Bot(token=TOKEN.strip().replace("\n", "").replace("\r", "").replace(" ", ""))
 dp = Dispatcher()
@@ -263,7 +306,7 @@ async def start_handler(message: Message):
     text += "لطفاً کد محصول مورد نظر را از لیست زیر بفرستید:\n\n"
     for code, name, price, stock in products:
         text += f"🔹 [{code}] {name} - {price} تومان (موجودی: {stock})\n"
-    text += "\nبرای لغو، /cancel را بزنید."
+    text += "\nبرای لغو، /cancel را بزنید. برای سوالات رایج /faq"
     await message.answer(text)
 
 # --- دستور /cancel ---
@@ -272,22 +315,75 @@ async def cancel_handler(message: Message):
     delete_user_state(message.from_user.id)
     await message.answer("سفارش لغو شد. برای شروع دوباره /start را بزنید.")
 
-# --- دستور /help ---
-@dp.message(Command("help"))
-async def help_handler(message: Message):
-    user_id = message.from_user.id
-    if str(user_id) in get_admin_ids():
-        text = "📖 راهنمای مدیر:\n\n"
-        text += "/start - شروع سفارش\n/cancel - لغو سفارش\n"
-        text += "/addproduct کد | نام | قیمت | موجودی\n/products\n"
-        text += "/delproduct کد\n/editstock کد | موجودی\n/orders\n"
-        text += "/pending\n/byday YYYY-MM-DD\n/track شماره_سفارش\n"
-        text += "/addsub آیدی | روز\n"
-    else:
-        text = "📖 راهنمای مشتری:\n\n/start - شروع سفارش\n/cancel - لغو سفارش\n/track شماره_سفارش\n"
+# --- FAQ ---
+@dp.message(Command("faq"))
+async def faq_handler(message: Message):
+    faqs = get_faqs()
+    if not faqs:
+        await message.answer("فعلاً سوال رایجی ثبت نشده.")
+        return
+    text = "❓ سوالات رایج:\n\n"
+    for fid, q, a in faqs:
+        text += f"🔸 {q}\n↪ {a}\n\n"
     await message.answer(text)
 
-# --- دستور /track ---
+@dp.message(Command("addfaq"))
+async def addfaq_handler(message: Message):
+    if str(message.from_user.id) not in get_admin_ids():
+        await message.answer("شما دسترسی به این دستور ندارید.")
+        return
+    text = message.text.replace('/addfaq', '').strip()
+    parts = [p.strip() for p in re.split(r'[,،]', text)]
+    if len(parts) < 2:
+        await message.answer("فرمت: /addfaq سوال, جواب\nمثال: /addfaq ارسال چقدر طول میکشد؟, ۳ روز کاری")
+        return
+    add_faq(parts[0], parts[1])
+    await message.answer("✅ سوال/جواب اضافه شد.")
+
+@dp.message(Command("delfaq"))
+async def delfaq_handler(message: Message):
+    if str(message.from_user.id) not in get_admin_ids():
+        await message.answer("شما دسترسی به این دستور ندارید.")
+        return
+    faq_id = message.text.replace('/delfaq', '').strip()
+    if not faq_id.isdigit():
+        await message.answer("فرمت: /delfaq شماره_سوال\nبرای دیدن شماره‌ها /faq")
+        return
+    delete_faq(int(faq_id))
+    await message.answer(f"✅ سوال شماره {faq_id} حذف شد.")
+
+# --- راهنمای مدیر (همه دستورها + توضیح) ---
+@dp.message(Command("helpadmin"))
+async def helpadmin_handler(message: Message):
+    if str(message.from_user.id) not in get_admin_ids():
+        await message.answer("شما دسترسی به این دستور ندارید.")
+        return
+    text = (
+        "📖 راهنمای کامل مدیر:\n\n"
+        "🔹 /start — شروع فرآیند سفارش برای مشتری\n"
+        "🔹 /cancel — لغو سفارش در حال انجام\n"
+        "🔹 /faq — نمایش سوالات رایج (برای مشتری و مدیر)\n"
+        "🔹 /addfaq سوال, جواب — افزودن سوال رایج جدید\n"
+        "🔹 /delfaq شماره — حذف سوال رایج\n"
+        "🔹 /addproduct کد, نام, قیمت, موجودی — افزودن محصول (با ویرگول)\n"
+        "    مثال: /addproduct A1001, پیراهن, 250000, 5\n"
+        "🔹 /products — لیست همه محصولات و موجودی\n"
+        "🔹 /delproduct کد — حذف محصول\n"
+        "🔹 /editstock کد, موجودی — تغییر موجودی محصول\n"
+        "    مثال: /editstock A1001, 20\n"
+        "🔹 /orders — ۲۰ سفارش اخیر\n"
+        "🔹 /pending — سفارش‌های تایید نشده\n"
+        "🔹 /orders_date YYYY-MM-DD — سفارش‌های یک تاریخ\n"
+        "    مثال: /orders_date 1405-07-22\n"
+        "🔹 /orders_range YYYY-MM-DD YYYY-MM-DD — سفارش‌های یک بازه\n"
+        "    مثال: /orders_range 1405-07-01 1405-07-30\n"
+        "🔹 /track شماره_سفارش — جستجوی یک سفارش (مشتری و مدیر)\n"
+        "🔹 /addsub آیدی, روز — فعال‌سازی اشتراک برای مدیر جدید\n"
+        "    مثال: /addsub 12345678, 30\n"
+    )
+    await message.answer(text)
+
+# --- track ---
 @dp.message(Command("track"))
 async def track_handler(message: Message):
     text = message.text.replace('/track', '').strip()
@@ -310,7 +406,7 @@ async def track_handler(message: Message):
         f"📅 تاریخ: {order[11]}"
     )
 
-# --- دستور /orders ---
+# --- orders ---
 @dp.message(Command("orders"))
 async def orders_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
@@ -331,7 +427,7 @@ async def orders_handler(message: Message):
                  f"📮 کد پیگیری: {o[9] or 'ثبت نشده'} | 📅 {o[10]}\n\n")
     await message.answer(text)
 
-# --- دستور /pending ---
+# --- pending ---
 @dp.message(Command("pending"))
 async def pending_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
@@ -348,15 +444,15 @@ async def pending_handler(message: Message):
                  f"📮 کد پیگیری: {o[9] or 'ثبت نشده'} | 📅 {o[10]}\n\n")
     await message.answer(text)
 
-# --- دستور /byday ---
-@dp.message(Command("byday"))
-async def byday_handler(message: Message):
+# --- orders_date ---
+@dp.message(Command("orders_date"))
+async def orders_date_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
         await message.answer("شما دسترسی به این دستور ندارید.")
         return
-    date_str = message.text.replace('/byday', '').strip()
+    date_str = message.text.replace('/orders_date', '').strip()
     if not re.match(r'^\d{4}-\d{2}-\d{2}$', date_str):
-        await message.answer("فرمت: /byday YYYY-MM-DD\nمثال: /byday 2025-12-15")
+        await message.answer("فرمت: /orders_date YYYY-MM-DD\nمثال: /orders_date 1405-07-22")
         return
     orders_list = get_orders_by_date(date_str)
     if not orders_list:
@@ -369,25 +465,52 @@ async def byday_handler(message: Message):
                  f"📮 کد پیگیری: {o[9] or 'ثبت نشده'}\n\n")
     await message.answer(text)
 
-# --- دستور /addproduct ---
+# --- orders_range ---
+@dp.message(Command("orders_range"))
+async def orders_range_handler(message: Message):
+    if str(message.from_user.id) not in get_admin_ids():
+        await message.answer("شما دسترسی به این دستور ندارید.")
+        return
+    text = message.text.replace('/orders_range', '').strip()
+    parts = text.split()
+    if len(parts) < 2 or not all(re.match(r'^\d{4}-\d{2}-\d{2}$', p) for p in parts[:2]):
+        await message.answer("فرمت: /orders_range YYYY-MM-DD YYYY-MM-DD\nمثال: /orders_range 1405-07-01 1405-07-30")
+        return
+    orders_list = get_orders_by_range(parts[0], parts[1])
+    if not orders_list:
+        await message.answer(f"سفارشی در بازه {parts[0]} تا {parts[1]} ثبت نشده.")
+        return
+    text = f"📅 سفارش‌های {parts[0]} تا {parts[1]}:\n\n"
+    for o in orders_list:
+        text += (f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]}\n"
+                 f"🛍 {o[4]} ({o[5]}) × {o[6]} | 💰 {o[7]} تومان | وضعیت: {o[8]}\n"
+                 f"📮 کد پیگیری: {o[9] or 'ثبت نشده'} | 📅 {o[10]}\n\n")
+    await message.answer(text)
+
+# --- addproduct ---
 @dp.message(Command("addproduct"))
 async def addproduct_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
         await message.answer("شما دسترسی به این دستور ندارید.")
         return
-    text = message.text.replace('/addproduct', '').strip()
-    parts = [p.strip() for p in text.split('|')]
+    parts = parse_addproduct(message.text)
     if len(parts) < 3:
-        await message.answer("فرمت: /addproduct کد | نام | قیمت | موجودی\nمثال: /addproduct A1001 | پیراهن | 250000 | 5")
+        await message.answer(
+            "فرمت درست (با ویرگول):\n/addproduct کد, نام, قیمت, موجودی\n"
+            "مثال: /addproduct A1001, پیراهن, 250000, 5"
+        )
         return
     code, name, price = parts[0], parts[1], parts[2]
-    stock = int(parts[3]) if len(parts) > 3 else 1
+    try:
+        stock = int(parts[3]) if len(parts) > 3 else 1
+    except ValueError:
+        stock = 1
     if add_product(code, name, price, stock):
         await message.answer(f"✅ محصول «{name}» با کد {code} اضافه شد.")
     else:
         await message.answer(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- دستور /products ---
+# --- products ---
 @dp.message(Command("products"))
 async def products_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
@@ -399,10 +522,10 @@ async def products_handler(message: Message):
         return
     text = "📦 لیست محصولات:\n\n"
     for code, name, price, stock in products:
-        text += f"🔹 [{code}] {name} - {price} تومان | موجودی: {stock}\n"
+        text += f"🔹 [{code}] {name} | {price} تومان | موجودی: {stock}\n"
     await message.answer(text)
 
-# --- دستور /delproduct ---
+# --- delproduct ---
 @dp.message(Command("delproduct"))
 async def delproduct_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
@@ -415,37 +538,37 @@ async def delproduct_handler(message: Message):
     delete_product(code)
     await message.answer(f"✅ محصول با کد {code} حذف شد.")
 
-# --- دستور /editstock ---
+# --- editstock ---
 @dp.message(Command("editstock"))
 async def editstock_handler(message: Message):
     if str(message.from_user.id) not in get_admin_ids():
         await message.answer("شما دسترسی به این دستور ندارید.")
         return
     text = message.text.replace('/editstock', '').strip()
-    parts = [p.strip() for p in text.split('|')]
+    parts = [p.strip() for p in re.split(r'[,،|]', text)]
     if len(parts) < 2:
-        await message.answer("فرمت: /editstock کد_محصول | موجودی_جدید")
+        await message.answer("فرمت: /editstock کد_محصول, موجودی_جدید\nمثال: /editstock A1001, 20")
         return
     code, new_stock = parts[0], int(parts[1])
     update_stock(code, new_stock)
     await message.answer(f"✅ موجودی محصول {code} به {new_stock} تغییر یافت.")
 
-# --- دستور /addsub ---
+# --- addsub ---
 @dp.message(Command("addsub"))
 async def addsub_handler(message: Message):
     if str(message.from_user.id) != str(ADMIN_ID):
         await message.answer("فقط مدیر اصلی می‌تواند اشتراک اضافه کند.")
         return
     text = message.text.replace('/addsub', '').strip()
-    parts = [p.strip() for p in text.split('|')]
+    parts = [p.strip() for p in re.split(r'[,،|]', text)]
     if len(parts) < 2:
-        await message.answer("فرمت: /addsub آیدی_عددی | تعداد_روز")
+        await message.answer("فرمت: /addsub آیدی_عددی, تعداد_روز")
         return
     user_id, days = int(parts[0]), int(parts[1])
     expire = add_subscriber(user_id, days)
     await message.answer(f"✅ اشتراک کاربر {user_id} تا تاریخ {expire} فعال شد.")
 
-# --- هندلر اصلی پیام‌ها ---
+# --- هندلر اصلی ---
 @dp.message()
 async def handle_message(message: Message):
     if not message.text:
@@ -453,14 +576,16 @@ async def handle_message(message: Message):
     user_id = message.from_user.id
     user_data = get_user_state(user_id)
 
-    # بررسی انتظار برای کد پیگیری
     if user_data and str(user_data.get('step', '')).startswith('waiting_for_tracking_'):
         order_id = int(user_data['step'].split('_')[-1])
         tracking_code = message.text.strip()
         update_tracking_code(order_id, tracking_code)
         order = get_order(order_id)
         if order:
-            await bot.send_message(chat_id=order[1], text=f"📮 کد پیگیری سفارش شما: {tracking_code}")
+            await bot.send_message(
+                chat_id=order[1],
+                text=f"📮 کد پیگیری سفارش شما برای «{order[5]} (کد {order[6]})»: {tracking_code}"
+            )
         await message.answer(f"✅ کد پیگیری {tracking_code} برای سفارش {order_id} ثبت و برای مشتری ارسال شد.")
         delete_user_state(user_id)
         return
@@ -551,7 +676,7 @@ async def handle_message(message: Message):
         admin_msg = (
             f"🔔 سفارش جدید ثبت شد!\n\n"
             f"🆔 شماره: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
+            f"🛍 محصول: {user_data['product_name']} | {user_data['product_code']} × {user_data['quantity']}\n"
             f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
             f"👤 نام: {user_data['name']}\n"
             f"📞 تلفن: {user_data['phone']}\n"
@@ -571,15 +696,11 @@ async def handle_message(message: Message):
             print("خطا در ارسال به مدیر:", e)
         delete_user_state(user_id)
 
-# --- هندلر دکمه‌های شیشه‌ای (با ویرایش درجا) ---
+# --- callback ها ---
 @dp.callback_query()
 async def callback_handler(callback: CallbackQuery):
     data = callback.data
     user_id = callback.from_user.id
-    msg = callback.message
-    chat_id = msg.chat_id if msg else user_id
-    message_id = msg.message_id if msg else None
-    original_text = msg.text if msg else ""
 
     if data.startswith("approve_"):
         order_id = int(data.split("_")[1])
@@ -588,15 +709,6 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"✅ سفارش شما با شماره {order_id} تایید شد.")
         await callback.answer("سفارش تایید شد.")
-        if message_id:
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=original_text + "\n\n✅ وضعیت: تایید شد"
-                )
-            except Exception as e:
-                print("خطا در ویرایش پیام:", e)
 
     elif data.startswith("reject_"):
         order_id = int(data.split("_")[1])
@@ -605,73 +717,16 @@ async def callback_handler(callback: CallbackQuery):
         if order:
             await bot.send_message(chat_id=order[1], text=f"❌ سفارش شما با شماره {order_id} رد شد.")
         await callback.answer("سفارش رد شد.")
-        if message_id:
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=original_text + "\n\n❌ وضعیت: رد شد"
-                )
-            except Exception as e:
-                print("خطا در ویرایش پیام:", e)
 
     elif data.startswith("tracking_"):
         order_id = int(data.split("_")[1])
         await callback.answer()
-        if message_id:
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=f"📮 لطفاً کد پیگیری سفارش {order_id} را وارد کنید:",
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                        [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"back_{order_id}")]
-                    ])
-                )
-            except Exception as e:
-                print("خطا در ویرایش پیام:", e)
-                try:
-                    await bot.send_message(
-                        chat_id=user_id,
-                        text=f"📮 لطفاً کد پیگیری سفارش {order_id} را وارد کنید:",
-                        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"back_{order_id}")]
-                        ])
-                    )
-                except Exception as e2:
-                    print("خطا در ارسال پیام جدید:", e2)
+        # پیام ساده در سربرگ برای مدیر
+        await bot.send_message(
+            chat_id=user_id,
+            text=f"📮 لطفاً کد پیگیری سفارش {order_id} (محصول: {get_order(order_id)[5] if get_order(order_id) else '?'}) را وارد کنید:"
+        )
         save_user_state(user_id, {'step': f'waiting_for_tracking_{order_id}'})
-
-    elif data.startswith("back_"):
-        order_id = int(data.split("_")[1])
-        delete_user_state(user_id)
-        await callback.answer("بازگشت به حالت اولیه")
-        order = get_order(order_id)
-        if order and message_id:
-            admin_msg = (
-                f"🔔 سفارش جدید ثبت شد!\n\n"
-                f"🆔 شماره: {order_id}\n"
-                f"🛍 محصول: {order[5]} ({order[6]}) × {order[7]}\n"
-                f"💰 مبلغ کل: {order[8]} تومان\n"
-                f"👤 نام: {order[2]}\n"
-                f"📞 تلفن: {order[3]}\n"
-                f"📍 آدرس: {order[4]}\n"
-                f"🆔 شناسه کاربر: {order[1]}\n"
-            )
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="✅ تایید سفارش", callback_data=f"approve_{order_id}")],
-                [InlineKeyboardButton(text="❌ رد سفارش", callback_data=f"reject_{order_id}")],
-                [InlineKeyboardButton(text="📮 ثبت کد پیگیری", callback_data=f"tracking_{order_id}")]
-            ])
-            try:
-                await bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=admin_msg,
-                    reply_markup=keyboard
-                )
-            except Exception as e:
-                print("خطا در ویرایش پیام:", e)
 
 # --- اجرا ---
 async def main():
