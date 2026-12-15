@@ -4,6 +4,7 @@ import re
 from aiosplus import Bot, Dispatcher, State, StatesGroup
 from aiosplus.filters import Command, StateFilter
 from aiosplus.types import Message
+from aiosplus.fsm.context import FSMContext
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 21027552
@@ -83,7 +84,7 @@ class OrderForm(StatesGroup):
     receipt = State()
 
 # --- ربات و دیسپچر ---
-bot = Bot(token=TOKEN)
+bot = Bot(token=TOKEN.strip().replace("\n", "").replace("\r", "").replace(" ", ""))
 dp = Dispatcher()
 
 def is_valid_phone(text):
@@ -91,7 +92,7 @@ def is_valid_phone(text):
 
 # --- دستور /start ---
 @dp.message(Command("start"))
-async def start_handler(message: Message):
+async def start_handler(message: Message, state: FSMContext):
     products = get_products()
     if not products:
         await message.answer("سلام! فعلاً محصولی برای سفارش موجود نیست. لطفاً بعداً مراجعه کنید. 🙏")
@@ -103,12 +104,12 @@ async def start_handler(message: Message):
         text += f"🔹 [{code}] {name} - {price} تومان (موجودی: {stock})\n"
     
     await message.answer(text)
-    await dp.fsm.set_state(message.from_user.id, OrderForm.product)
+    await state.set_state(OrderForm.product)
 
 # --- دستور /cancel ---
 @dp.message(Command("cancel"))
-async def cancel_handler(message: Message):
-    await dp.fsm.clear_state(message.from_user.id)
+async def cancel_handler(message: Message, state: FSMContext):
+    await state.clear()
     await message.answer("سفارش لغو شد. برای شروع دوباره /start را بزنید.")
 
 # --- دستور /orders (فقط مدیر) ---
@@ -155,6 +156,7 @@ async def addproduct_handler(message: Message):
     code = parts[0]
     name = parts[1]
     price = parts[2]
+    # ترتیب درست: کد | نام | قیمت | موجودی
     stock = int(parts[3]) if len(parts) > 3 else 1
     
     if add_product(code, name, price, stock):
@@ -164,7 +166,7 @@ async def addproduct_handler(message: Message):
 
 # --- مرحله انتخاب محصول ---
 @dp.message(StateFilter(OrderForm.product))
-async def product_handler(message: Message):
+async def product_handler(message: Message, state: FSMContext):
     code = message.text.strip()
     product = get_product_by_code(code)
     
@@ -173,18 +175,18 @@ async def product_handler(message: Message):
         return
     
     pcode, name, price, stock = product
-    await dp.fsm.update_data(message.from_user.id, {
+    await state.update_data({
         'product_code': pcode, 'product_name': name,
         'product_price': price, 'stock': stock
     })
     
     await message.answer(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
-    await dp.fsm.set_state(message.from_user.id, OrderForm.quantity)
+    await state.set_state(OrderForm.quantity)
 
 # --- مرحله تعداد ---
 @dp.message(StateFilter(OrderForm.quantity))
-async def quantity_handler(message: Message):
-    data = await dp.fsm.get_data(message.from_user.id)
+async def quantity_handler(message: Message, state: FSMContext):
+    data = await state.get_data()
     try:
         qty = int(message.text.strip())
         if qty < 1 or qty > data['stock']:
@@ -194,47 +196,47 @@ async def quantity_handler(message: Message):
         return
     
     total = int(data['product_price']) * qty
-    await dp.fsm.update_data(message.from_user.id, {'quantity': qty, 'total_price': str(total)})
+    await state.update_data({'quantity': qty, 'total_price': str(total)})
     
     await message.answer(
         f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\n"
         f"لطفاً نام و نام خانوادگی خودتون رو بنویسید:"
     )
-    await dp.fsm.set_state(message.from_user.id, OrderForm.name)
+    await state.set_state(OrderForm.name)
 
 # --- مرحله نام ---
 @dp.message(StateFilter(OrderForm.name))
-async def name_handler(message: Message):
-    await dp.fsm.update_data(message.from_user.id, {'name': message.text})
+async def name_handler(message: Message, state: FSMContext):
+    await state.update_data({'name': message.text})
     await message.answer("ممنون! حالا شماره موبایل خودتون رو بنویسید (مثال: 09123456789):")
-    await dp.fsm.set_state(message.from_user.id, OrderForm.phone)
+    await state.set_state(OrderForm.phone)
 
 # --- مرحله شماره تلفن ---
 @dp.message(StateFilter(OrderForm.phone))
-async def phone_handler(message: Message):
+async def phone_handler(message: Message, state: FSMContext):
     if not is_valid_phone(message.text):
         await message.answer("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
         return
     
-    await dp.fsm.update_data(message.from_user.id, {'phone': message.text.strip()})
+    await state.update_data({'phone': message.text.strip()})
     await message.answer("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
-    await dp.fsm.set_state(message.from_user.id, OrderForm.address)
+    await state.set_state(OrderForm.address)
 
 # --- مرحله آدرس ---
 @dp.message(StateFilter(OrderForm.address))
-async def address_handler(message: Message):
-    await dp.fsm.update_data(message.from_user.id, {'address': message.text})
+async def address_handler(message: Message, state: FSMContext):
+    await state.update_data({'address': message.text})
     await message.answer(
         "✅ اطلاعات ثبت شد.\n\n"
         "حالا لطفاً *متن رسید واریز* خود را ارسال کنید. 📝\n"
         "(مثلاً وضعیت، تاریخ، مبلغ، کد پیگیری و ...)"
     )
-    await dp.fsm.set_state(message.from_user.id, OrderForm.receipt)
+    await state.set_state(OrderForm.receipt)
 
 # --- مرحله رسید (متن) ---
 @dp.message(StateFilter(OrderForm.receipt))
-async def receipt_handler(message: Message):
-    data = await dp.fsm.get_data(message.from_user.id)
+async def receipt_handler(message: Message, state: FSMContext):
+    data = await state.get_data()
     username = message.from_user.username or "ندارد"
     
     order_id = save_order(
@@ -272,7 +274,7 @@ async def receipt_handler(message: Message):
     except Exception as e:
         print("خطا در ارسال به مدیر:", e)
     
-    await dp.fsm.clear_state(message.from_user.id)
+    await state.clear()
 
 # --- اجرا ---
 async def main():
