@@ -1,7 +1,9 @@
 import sqlite3
 import os
 import re
-from soroush_bot import Application, CommandHandler, MessageHandler, filters
+from aiosplus import Bot, Dispatcher, State, StatesGroup
+from aiosplus.filters import Command, StateFilter
+from aiosplus.types import Message
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 21027552
@@ -20,18 +22,6 @@ def init_db():
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   code TEXT UNIQUE, name TEXT, price TEXT,
                   stock INTEGER DEFAULT 1)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS user_states
-                 (user_id INTEGER PRIMARY KEY,
-                  step TEXT,
-                  product_code TEXT,
-                  product_name TEXT,
-                  product_price TEXT,
-                  stock INTEGER,
-                  quantity INTEGER,
-                  name TEXT,
-                  phone TEXT,
-                  address TEXT,
-                  total_price TEXT)''')
     conn.commit()
     conn.close()
 
@@ -83,102 +73,59 @@ def save_order(customer_id, username, name, phone, address, product_name, produc
     conn.close()
     return order_id
 
-def get_orders():
-    conn = sqlite3.connect('orders.db')
-    c = conn.cursor()
-    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price, receipt FROM orders ORDER BY id DESC LIMIT 20")
-    rows = c.fetchall()
-    conn.close()
-    return rows
+# --- FSM States ---
+class OrderForm(StatesGroup):
+    product = State()
+    quantity = State()
+    name = State()
+    phone = State()
+    address = State()
+    receipt = State()
 
-# --- توابع حافظه کاربر (دیتابیس) ---
-def save_user_state(user_id, data):
-    conn = sqlite3.connect('orders.db')
-    c = conn.cursor()
-    c.execute("""INSERT OR REPLACE INTO user_states 
-                 (user_id, step, product_code, product_name, product_price, stock,
-                  quantity, name, phone, address, total_price)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-              (user_id, data.get('step'), data.get('product_code'), data.get('product_name'),
-               data.get('product_price'), data.get('stock'), data.get('quantity'),
-               data.get('name'), data.get('phone'), data.get('address'), data.get('total_price')))
-    conn.commit()
-    conn.close()
-
-def get_user_state(user_id):
-    conn = sqlite3.connect('orders.db')
-    c = conn.cursor()
-    c.execute("SELECT step, product_code, product_name, product_price, stock, quantity, name, phone, address, total_price FROM user_states WHERE user_id = ?", (user_id,))
-    row = c.fetchone()
-    conn.close()
-    if not row:
-        return None
-    keys = ['step', 'product_code', 'product_name', 'product_price', 'stock',
-            'quantity', 'name', 'phone', 'address', 'total_price']
-    return dict(zip(keys, row))
-
-def delete_user_state(user_id):
-    conn = sqlite3.connect('orders.db')
-    c = conn.cursor()
-    c.execute("DELETE FROM user_states WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-
-def get_user_id(update):
-    if hasattr(update, 'effective_user') and update.effective_user:
-        return update.effective_user.id
-    elif hasattr(update, 'from_user') and update.from_user:
-        return update.from_user.id
-    elif hasattr(update, 'sender_id') and update.sender_id:
-        return update.sender_id
-    elif hasattr(update.message, 'from_user') and update.message.from_user:
-        return update.message.from_user.id
-    return str(update.message.message_id)
-
-def get_username(update):
-    if hasattr(update, 'from_user') and update.from_user and update.from_user.username:
-        return update.from_user.username
-    elif hasattr(update, 'effective_user') and update.effective_user and update.effective_user.username:
-        return update.effective_user.username
-    elif hasattr(update.message, 'from_user') and update.message.from_user and update.message.from_user.username:
-        return update.message.from_user.username
-    return "ندارد"
+# --- ربات و دیسپچر ---
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
 
 def is_valid_phone(text):
     return bool(re.match(r'^09\d{9}$', text.strip()))
 
-# --- دستورها ---
-async def start(update, context):
-    user_id = get_user_id(update)
+# --- دستور /start ---
+@dp.message(Command("start"))
+async def start_handler(message: Message):
     products = get_products()
-    
     if not products:
-        await update.message.reply_text("سلام! فعلاً محصولی برای سفارش موجود نیست. لطفاً بعداً مراجعه کنید. 🙏")
+        await message.answer("سلام! فعلاً محصولی برای سفارش موجود نیست. لطفاً بعداً مراجعه کنید. 🙏")
         return
-    
-    save_user_state(user_id, {'step': 'waiting_for_product'})
     
     text = "سلام! به ربات ثبت سفارش خوش آمدید. 👋\n\n"
     text += "لطفاً کد محصول مورد نظر را از لیست زیر بفرستید:\n\n"
     for code, name, price, stock in products:
         text += f"🔹 [{code}] {name} - {price} تومان (موجودی: {stock})\n"
     
-    await update.message.reply_text(text)
+    await message.answer(text)
+    await dp.fsm.set_state(message.from_user.id, OrderForm.product)
 
-async def cancel(update, context):
-    user_id = get_user_id(update)
-    delete_user_state(user_id)
-    await update.message.reply_text("سفارش لغو شد. برای شروع دوباره /start را بزنید.")
+# --- دستور /cancel ---
+@dp.message(Command("cancel"))
+async def cancel_handler(message: Message):
+    await dp.fsm.clear_state(message.from_user.id)
+    await message.answer("سفارش لغو شد. برای شروع دوباره /start را بزنید.")
 
-async def orders(update, context):
-    user_id = get_user_id(update)
-    if str(user_id) != str(ADMIN_ID):
-        await update.message.reply_text("شما دسترسی به این دستور ندارید.")
+# --- دستور /orders (فقط مدیر) ---
+@dp.message(Command("orders"))
+async def orders_handler(message: Message):
+    if str(message.from_user.id) != str(ADMIN_ID):
+        await message.answer("شما دسترسی به این دستور ندارید.")
         return
     
-    orders_list = get_orders()
+    conn = sqlite3.connect('orders.db')
+    c = conn.cursor()
+    c.execute("SELECT id, name, phone, address, product, product_code, quantity, total_price FROM orders ORDER BY id DESC LIMIT 20")
+    orders_list = c.fetchall()
+    conn.close()
+    
     if not orders_list:
-        await update.message.reply_text("هیچ سفارشی ثبت نشده.")
+        await message.answer("هیچ سفارشی ثبت نشده.")
         return
     
     text = "📋 لیست سفارش‌های اخیر:\n\n"
@@ -186,19 +133,20 @@ async def orders(update, context):
         text += (f"🆔 {o[0]} | 👤 {o[1]} | 📞 {o[2]} | 📍 {o[3]}\n"
                  f"🛍 {o[4]} ({o[5]}) × {o[6]} | 💰 {o[7]} تومان\n\n")
     
-    await update.message.reply_text(text)
+    await message.answer(text)
 
-async def addproduct(update, context):
-    user_id = get_user_id(update)
-    if str(user_id) != str(ADMIN_ID):
-        await update.message.reply_text("شما دسترسی به این دستور ندارید.")
+# --- دستور /addproduct (فقط مدیر) ---
+@dp.message(Command("addproduct"))
+async def addproduct_handler(message: Message):
+    if str(message.from_user.id) != str(ADMIN_ID):
+        await message.answer("شما دسترسی به این دستور ندارید.")
         return
     
-    text = update.message.text.replace('/addproduct', '').strip()
+    text = message.text.replace('/addproduct', '').strip()
     parts = [p.strip() for p in text.split('|')]
     
     if len(parts) < 3:
-        await update.message.reply_text(
+        await message.answer(
             "فرمت درست:\n/addproduct کد | نام | قیمت | موجودی\n"
             "مثال: /addproduct A1001 | پیراهن | 250000 | 5"
         )
@@ -210,130 +158,127 @@ async def addproduct(update, context):
     stock = int(parts[3]) if len(parts) > 3 else 1
     
     if add_product(code, name, price, stock):
-        await update.message.reply_text(f"✅ محصول «{name}» با کد {code} اضافه شد.")
+        await message.answer(f"✅ محصول «{name}» با کد {code} اضافه شد.")
     else:
-        await update.message.reply_text(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
+        await message.answer(f"❌ محصولی با کد {code} قبلاً ثبت شده.")
 
-# --- هندلر اصلی پیام‌ها ---
-async def handle_message(update, context):
-    user_id = get_user_id(update)
-    user_data = get_user_state(user_id)
-
-    # پیام متنی
-    text = getattr(update.message, 'text', None)
-    if not text:
-        # اگر پیام متنی نبود (مثلاً عکس بود)، نادیده بگیر
+# --- مرحله انتخاب محصول ---
+@dp.message(StateFilter(OrderForm.product))
+async def product_handler(message: Message):
+    code = message.text.strip()
+    product = get_product_by_code(code)
+    
+    if not product:
+        await message.answer("❌ محصولی با این کد موجود نیست. لطفاً کد را از لیست دوباره بررسی کنید.")
         return
+    
+    pcode, name, price, stock = product
+    await dp.fsm.update_data(message.from_user.id, {
+        'product_code': pcode, 'product_name': name,
+        'product_price': price, 'stock': stock
+    })
+    
+    await message.answer(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
+    await dp.fsm.set_state(message.from_user.id, OrderForm.quantity)
 
-    if not user_data:
-        await update.message.reply_text("برای ثبت سفارش، لطفاً دستور /start را بزنید.")
+# --- مرحله تعداد ---
+@dp.message(StateFilter(OrderForm.quantity))
+async def quantity_handler(message: Message):
+    data = await dp.fsm.get_data(message.from_user.id)
+    try:
+        qty = int(message.text.strip())
+        if qty < 1 or qty > data['stock']:
+            raise ValueError
+    except ValueError:
+        await message.answer(f"لطفاً یک عدد بین ۱ تا {data['stock']} بفرستید.")
         return
+    
+    total = int(data['product_price']) * qty
+    await dp.fsm.update_data(message.from_user.id, {'quantity': qty, 'total_price': str(total)})
+    
+    await message.answer(
+        f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\n"
+        f"لطفاً نام و نام خانوادگی خودتون رو بنویسید:"
+    )
+    await dp.fsm.set_state(message.from_user.id, OrderForm.name)
 
-    step = user_data.get('step')
+# --- مرحله نام ---
+@dp.message(StateFilter(OrderForm.name))
+async def name_handler(message: Message):
+    await dp.fsm.update_data(message.from_user.id, {'name': message.text})
+    await message.answer("ممنون! حالا شماره موبایل خودتون رو بنویسید (مثال: 09123456789):")
+    await dp.fsm.set_state(message.from_user.id, OrderForm.phone)
 
-    if step == 'waiting_for_product':
-        code = text.strip()
-        product = get_product_by_code(code)
-        if not product:
-            await update.message.reply_text("❌ محصولی با این کد موجود نیست. لطفاً کد را از لیست دوباره بررسی کنید.")
-            return
-        pcode, name, price, stock = product
-        user_data.update({
-            'product_code': pcode, 'product_name': name,
-            'product_price': price, 'stock': stock,
-            'step': 'waiting_for_quantity'
-        })
-        save_user_state(user_id, user_data)
-        await update.message.reply_text(f"شما «{name}» (کد {pcode}) را انتخاب کردید. ✅\n\nچند عدد می‌خواهید؟ (حداکثر {stock} عدد)")
+# --- مرحله شماره تلفن ---
+@dp.message(StateFilter(OrderForm.phone))
+async def phone_handler(message: Message):
+    if not is_valid_phone(message.text):
+        await message.answer("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
+        return
     
-    elif step == 'waiting_for_quantity':
-        try:
-            qty = int(text.strip())
-            if qty < 1 or qty > user_data['stock']:
-                raise ValueError
-        except ValueError:
-            await update.message.reply_text(f"لطفاً یک عدد بین ۱ تا {user_data['stock']} بفرستید.")
-            return
-        total = int(user_data['product_price']) * qty
-        user_data.update({
-            'quantity': qty, 'total_price': str(total),
-            'step': 'waiting_for_name'
-        })
-        save_user_state(user_id, user_data)
-        await update.message.reply_text(f"تعداد {qty} عدد ثبت شد. 💰 قیمت کل: {total} تومان\n\nلطفاً نام و نام خانوادگی خودتون رو بنویسید:")
-    
-    elif step == 'waiting_for_name':
-        user_data.update({'name': text, 'step': 'waiting_for_phone'})
-        save_user_state(user_id, user_data)
-        await update.message.reply_text("ممنون! حالا شماره موبایل خودتون رو بنویسید (مثال: 09123456789):")
-    
-    elif step == 'waiting_for_phone':
-        if not is_valid_phone(text):
-            await update.message.reply_text("❌ شماره موبایل نامعتبر است. لطفاً شماره را به شکل ۱۱ رقمی و با ۰۹ شروع کنید (مثال: 09123456789).")
-            return
-        user_data.update({'phone': text.strip(), 'step': 'waiting_for_address'})
-        save_user_state(user_id, user_data)
-        await update.message.reply_text("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
-    
-    elif step == 'waiting_for_address':
-        user_data.update({'address': text, 'step': 'waiting_for_receipt'})
-        save_user_state(user_id, user_data)
-        await update.message.reply_text(
-            "✅ اطلاعات ثبت شد.\n\n"
-            "حالا لطفاً *متن رسید واریز* خود را ارسال کنید. 📝\n"
-            "(مثلاً وضعیت، تاریخ، مبلغ، کد پیگیری و ...)"
-        )
-    
-    elif step == 'waiting_for_receipt':
-        # مشتری متن رسید رو فرستاد
-        username = get_username(update)
-        order_id = save_order(
-            user_id, username, user_data['name'], user_data['phone'],
-            user_data['address'], user_data['product_name'], user_data['product_code'],
-            user_data['quantity'], user_data['total_price'], text
-        )
-        decrease_stock(user_data['product_code'], user_data['quantity'])
-        
-        await update.message.reply_text(
-            f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
-            f"🆔 شماره سفارش: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}\n\n"
-            f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
-        )
-        
-        admin_msg = (
-            f"🔔 سفارش جدید ثبت شد!\n\n"
-            f"🆔 شماره: {order_id}\n"
-            f"🛍 محصول: {user_data['product_name']} (کد {user_data['product_code']}) × {user_data['quantity']}\n"
-            f"💰 مبلغ کل: {user_data['total_price']} تومان\n"
-            f"👤 نام: {user_data['name']}\n"
-            f"📞 تلفن: {user_data['phone']}\n"
-            f"📍 آدرس: {user_data['address']}\n"
-            f"🆔 شناسه کاربر: {user_id}\n"
-            f"👤 نام کاربری: @{username if username != 'ندارد' else 'ندارد'}\n\n"
-            f"📝 متن رسید:\n{text}"
-        )
-        try:
-            await context.bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
-        except Exception as e:
-            print("خطا در ارسال به مدیر:", e)
-        
-        delete_user_state(user_id)
+    await dp.fsm.update_data(message.from_user.id, {'phone': message.text.strip()})
+    await message.answer("عالی! حالا آدرس دقیق خودتون رو بنویسید:")
+    await dp.fsm.set_state(message.from_user.id, OrderForm.address)
 
-def main():
+# --- مرحله آدرس ---
+@dp.message(StateFilter(OrderForm.address))
+async def address_handler(message: Message):
+    await dp.fsm.update_data(message.from_user.id, {'address': message.text})
+    await message.answer(
+        "✅ اطلاعات ثبت شد.\n\n"
+        "حالا لطفاً *متن رسید واریز* خود را ارسال کنید. 📝\n"
+        "(مثلاً وضعیت، تاریخ، مبلغ، کد پیگیری و ...)"
+    )
+    await dp.fsm.set_state(message.from_user.id, OrderForm.receipt)
+
+# --- مرحله رسید (متن) ---
+@dp.message(StateFilter(OrderForm.receipt))
+async def receipt_handler(message: Message):
+    data = await dp.fsm.get_data(message.from_user.id)
+    username = message.from_user.username or "ندارد"
+    
+    order_id = save_order(
+        message.from_user.id, username, data['name'], data['phone'],
+        data['address'], data['product_name'], data['product_code'],
+        data['quantity'], data['total_price'], message.text
+    )
+    decrease_stock(data['product_code'], data['quantity'])
+    
+    await message.answer(
+        f"✅ سفارش شما با موفقیت ثبت شد!\n\n"
+        f"🆔 شماره سفارش: {order_id}\n"
+        f"🛍 محصول: {data['product_name']} (کد {data['product_code']}) × {data['quantity']}\n"
+        f"💰 مبلغ کل: {data['total_price']} تومان\n"
+        f"👤 نام: {data['name']}\n"
+        f"📞 تلفن: {data['phone']}\n"
+        f"📍 آدرس: {data['address']}\n\n"
+        f"رسید شما دریافت شد و پس از بررسی، سفارش تایید می‌شود."
+    )
+    
+    admin_msg = (
+        f"🔔 سفارش جدید ثبت شد!\n\n"
+        f"🆔 شماره: {order_id}\n"
+        f"🛍 محصول: {data['product_name']} (کد {data['product_code']}) × {data['quantity']}\n"
+        f"💰 مبلغ کل: {data['total_price']} تومان\n"
+        f"👤 نام: {data['name']}\n"
+        f"📞 تلفن: {data['phone']}\n"
+        f"📍 آدرس: {data['address']}\n"
+        f"🆔 شناسه کاربر: {message.from_user.id}\n"
+        f"👤 نام کاربری: @{username}\n\n"
+        f"📝 متن رسید:\n{message.text}"
+    )
+    try:
+        await bot.send_message(chat_id=ADMIN_ID, text=admin_msg)
+    except Exception as e:
+        print("خطا در ارسال به مدیر:", e)
+    
+    await dp.fsm.clear_state(message.from_user.id)
+
+# --- اجرا ---
+async def main():
     init_db()
-    app = Application(TOKEN)
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("cancel", cancel))
-    app.add_handler(CommandHandler("orders", orders))
-    app.add_handler(CommandHandler("addproduct", addproduct))
-    # هندلر عمومی با هر دو آرگومان
-    app.add_handler(MessageHandler(None, handle_message))
-    app.run_polling()
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    main()
+    import asyncio
+    asyncio.run(main())
